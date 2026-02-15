@@ -118,7 +118,7 @@ static unsigned char lives;
 static unsigned char bombs;
 static unsigned char power_level;
 static unsigned char boss_active;
-static unsigned char scroll_sub;
+/* scroll_sub reserved for future sub-pixel scrolling */
 static unsigned int  scroll_pos;
 
 /* Player */
@@ -156,9 +156,7 @@ static unsigned char effect_x[MAX_EFFECTS];
 static unsigned char effect_y[MAX_EFFECTS];
 static unsigned char effect_timer[MAX_EFFECTS];
 
-/* Score (BCD) */
-static unsigned char score[4];
-static unsigned char hiscore[4];
+/* Score */
 
 /* Sound */
 static unsigned char sfx_id;
@@ -257,7 +255,8 @@ extern void __fastcall__ ppu_set_scroll(void);
 
 static void ppu_off(void)
 {
-    PPUMASK = 0x00;
+    PPUCTRL = 0x00;  /* disable NMI */
+    PPUMASK = 0x00;  /* disable rendering */
 }
 
 static void ppu_on(void)
@@ -271,11 +270,6 @@ static void ppu_addr(unsigned int addr)
     (void)PPUSTATUS;         /* reset latch */
     PPUADDR = (unsigned char)(addr >> 8);
     PPUADDR = (unsigned char)(addr);
-}
-
-static void ppu_write(unsigned char val)
-{
-    PPUDATA = val;
 }
 
 static void ppu_fill(unsigned int addr, unsigned char val, unsigned int len)
@@ -310,13 +304,8 @@ static void ppu_load_palette(void)
 static void oam_clear(void)
 {
     unsigned char i;
-    /* Hide all sprites by setting Y to $FE */
-    for (i = 0; i != 0; i += 4) {  /* unsigned wraps: 0,4,8,...252,0 */
-        OAM[i] = 0xFE;
-    }
-    /* Unrolled: just fill entire 256 bytes */
     for (i = 0; i < 64; ++i) {
-        OAM[i * 4] = 0xFE;
+        OAM[i << 2] = 0xFE;  /* hide all sprites */
     }
     oam_idx = 0;
 }
@@ -326,11 +315,13 @@ static void oam_spr(unsigned char x, unsigned char y,
                      unsigned char tile, unsigned char attr)
 {
     unsigned char i = oam_idx;
+    unsigned char off;
     if (i >= 64) return;
-    OAM[i * 4 + 0] = y;
-    OAM[i * 4 + 1] = tile;
-    OAM[i * 4 + 2] = attr;
-    OAM[i * 4 + 3] = x;
+    off = i << 2;
+    OAM[off]     = y;
+    OAM[off + 1] = tile;
+    OAM[off + 2] = attr;
+    OAM[off + 3] = x;
     oam_idx = i + 1;
 }
 
@@ -395,26 +386,6 @@ static void update_sfx(void)
  * Score (BCD arithmetic)
  * =========================================================================== */
 
-static void add_score(unsigned int points)
-{
-    unsigned char lo, hi, i;
-    lo = (unsigned char)(points & 0xFF);
-    hi = (unsigned char)(points >> 8);
-
-    /* Add in BCD: score[0]=low byte, score[3]=high byte */
-    __asm__("sed");
-    __asm__("clc");
-
-    /* Use inline asm for BCD add since CC65 doesn't support decimal mode */
-    score[0] += lo;    /* CC65 won't do BCD, but we do a simple add */
-    /* For simplicity, use a non-BCD approach: treat score as a normal int */
-    __asm__("cld");
-
-    /* Simple approach: just store as 7-digit BCD manually */
-    /* We'll handle score as regular integers and convert for display */
-}
-
-/* Score as regular unsigned long for simplicity */
 static unsigned long score_val;
 static unsigned long hiscore_val;
 
@@ -425,12 +396,12 @@ static void add_score_val(unsigned int points)
     if (score_val > hiscore_val) hiscore_val = score_val;
 }
 
-/* Convert score to BCD digits for display */
-static void score_to_digits(unsigned long val, unsigned char *buf)
+/* Convert score to digit tiles for display (EXPENSIVE - call from main loop only) */
+static void score_to_tiles(unsigned long val, unsigned char *buf)
 {
     unsigned char i;
     for (i = 7; i > 0; --i) {
-        buf[i - 1] = (unsigned char)(val % 10);
+        buf[i - 1] = BG_DIGIT0 + (unsigned char)(val % 10);
         val /= 10;
     }
 }
@@ -476,7 +447,6 @@ static void draw_title_screen(void)
 static void draw_game_screen(void)
 {
     unsigned char i;
-    unsigned char digits[7];
 
     ppu_off();
 
@@ -549,28 +519,38 @@ static void draw_gameover_screen(void)
  * Update score display (VBlank-safe: called from NMI handler)
  * =========================================================================== */
 
-static unsigned char score_digits[7];
-static unsigned char hiscore_digits[7];
+/* Pre-computed tile buffers (filled in main loop, copied to PPU in NMI) */
+static unsigned char score_tiles[7];
+static unsigned char hiscore_tiles[7];
+static unsigned char score_dirty;
 
+/* Called from main loop to pre-compute score display tiles */
+static void prepare_score_display(void)
+{
+    score_to_tiles(score_val, score_tiles);
+    score_to_tiles(hiscore_val, hiscore_tiles);
+    score_dirty = 1;
+}
+
+/* Called from NMI - just copies pre-computed tiles to PPU (fast) */
 static void update_score_display(void)
 {
     unsigned char i;
+    if (!score_dirty) return;
+    score_dirty = 0;
 
-    score_to_digits(score_val, score_digits);
-    score_to_digits(hiscore_val, hiscore_digits);
-
-    /* Score digits at row 0, col 7 */
     ppu_addr(0x2007);
-    for (i = 0; i < 7; ++i) PPUDATA = BG_DIGIT0 + score_digits[i];
+    for (i = 0; i < 7; ++i) PPUDATA = score_tiles[i];
 
-    /* Hi-score digits at row 0, col 18 */
     ppu_addr(0x2012);
-    for (i = 0; i < 7; ++i) PPUDATA = BG_DIGIT0 + hiscore_digits[i];
+    for (i = 0; i < 7; ++i) PPUDATA = hiscore_tiles[i];
 }
 
 /* ===========================================================================
  * NMI handler (called from assembly)
  * =========================================================================== */
+
+static unsigned char palette_dirty;
 
 void nmi_handler(void)
 {
@@ -584,10 +564,13 @@ void nmi_handler(void)
             for (i = 0; i < 32; ++i) PPUDATA = 0x30;
             return;
         }
+        /* Flash ending, need palette restore */
+        if (bomb_flash == 0) palette_dirty = 1;
     }
 
-    /* Restore palette if no flash */
-    if (!bomb_flash) {
+    /* Only reload palette when actually needed */
+    if (palette_dirty) {
+        palette_dirty = 0;
         ppu_load_palette();
     }
 
@@ -1216,6 +1199,7 @@ static void update_play(void)
     check_collisions();
     update_effects();
     update_sfx();
+    prepare_score_display();
     build_oam();
 }
 
@@ -1254,8 +1238,9 @@ void main(void)
     /* Init sound */
     sound_init();
 
-    /* Load palette */
+    /* Load palette (initial load with rendering off) */
     ppu_load_palette();
+    palette_dirty = 0;
 
     /* Draw title screen */
     draw_title_screen();
