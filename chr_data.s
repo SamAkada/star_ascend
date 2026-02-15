@@ -324,8 +324,90 @@
 .byte %10000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000
 .byte %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000, %00000000
 
-; Fill remaining sprite tiles ($18-$FF = 232 tiles)
-.repeat 232
+; ---- Boss: Skull Battlecruiser (6 tiles, 3x3 with H-flip symmetry) ----
+;
+;   Tile layout (right column = H-flip of left):
+;     [TL $18] [TC $19] [TL flip]     <- skull head + wing start
+;     [ML $1A] [MC $1B] [ML flip]     <- wing body + core
+;     [BL $1C] [BC $1D] [BL flip]     <- weapon pods + engines
+;
+;   Sprite palette 1: transparent / $06 dark red / $16 red / $27 orange
+;   Color mapping: P0+P1=00 transparent, 10 dark-red hull, 01 red glow, 11 orange accent
+
+; Tile $18: Boss Top-Left (wing origin - angular sweep)
+;   ........
+;   ........
+;   ........
+;   ......##  <- wing begins at skull eye level
+;   .....###
+;   ....####
+;   ...#####
+;   ..######
+.byte $00,$00,$00,$03,$07,$0F,$1F,$3F
+.byte $00,$00,$00,$00,$00,$00,$00,$00
+
+; Tile $19: Boss Top-Center (skull face - menacing!)
+;   ..####..  <- forehead (dark red)
+;   .#OOOO#.  <- upper skull (orange inner glow)
+;   #OOOOOO#  <- wide skull
+;   O..OO..O  <- EYES: transparent holes, orange borders
+;   O..OO..O  <- eye sockets continue
+;   ########  <- nose bridge (dark red)
+;   .O.OO.O.  <- grinning teeth (orange)
+;   ..####..  <- jaw (dark red)
+.byte $3C,$7E,$FF,$99,$99,$FF,$5A,$3C
+.byte $00,$3C,$7E,$99,$99,$00,$5A,$00
+
+; Tile $1A: Boss Mid-Left (wing body - swept back)
+;   .#######
+;   ########  <- widest point
+;   ###..###  <- intake/slot
+;   ###..###
+;   ########
+;   ########
+;   ..######  <- narrowing
+;   ..######
+.byte $7F,$FF,$E7,$E7,$FF,$FF,$3F,$3F
+.byte $00,$00,$00,$00,$00,$00,$00,$00
+
+; Tile $1B: Boss Mid-Center (core with reactor)
+;   OOOOOOOO  <- bright top connecting to skull
+;   ########  <- dark hull
+;   ###RR###  <- reactor visible (red glow through slits)
+;   ########
+;   ###RR###  <- second reactor port
+;   ##.##.##  <- mechanical detail
+;   ########
+;   .######.  <- narrowing to engines
+.byte $FF,$FF,$E7,$FF,$E7,$DB,$FF,$7E
+.byte $FF,$00,$18,$00,$18,$00,$00,$00
+
+; Tile $1C: Boss Bottom-Left (wing tip + weapon pod)
+;   ...#####  <- wing tip
+;   ...#RR##  <- weapon pod (red glow in barrel)
+;   ...#RR##
+;   ...##...  <- strut
+;   ....#...  <- trailing edge
+;   ........
+;   ........
+;   ........
+.byte $1F,$13,$13,$18,$08,$00,$00,$00
+.byte $00,$0C,$0C,$00,$00,$00,$00,$00
+
+; Tile $1D: Boss Bottom-Center (engine nacelles)
+;   .######.  <- hull narrowing
+;   ..####..
+;   ..####..
+;   ..O..O..  <- engine nozzles (orange fire)
+;   ..O..O..
+;   ..O..O..  <- exhaust
+;   ...OO...  <- exhaust trail
+;   ........
+.byte $7E,$3C,$3C,$24,$24,$24,$18,$00
+.byte $00,$00,$00,$24,$24,$24,$18,$00
+
+; Fill remaining sprite tiles ($1E-$FF = 226 tiles)
+.repeat 226
     .byte $00,$00,$00,$00,$00,$00,$00,$00
     .byte $00,$00,$00,$00,$00,$00,$00,$00
 .endrepeat
