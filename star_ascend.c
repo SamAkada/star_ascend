@@ -79,6 +79,7 @@
 #define BG_STAR    0x2A  /* life icon, both planes */
 #define BG_DOT     0x2E  /* small star */
 #define BG_DASH    0x28  /* dash for separator */
+#define BG_SPR0    0x2B  /* sprite 0 BG marker (single pixel at top-left) */
 #define BG_DIGIT0  0x30  /* '0' digit (white, both planes) */
 
 /* ---- Constants ---- */
@@ -87,7 +88,7 @@
 #define MAX_ENEMY_BULLETS 12
 #define MAX_EFFECTS       8
 
-#define PLAYER_SPEED      2
+#define PLAYER_SPEED      4
 #define PLAYER_START_X    120
 #define PLAYER_START_Y    200
 #define PLAYER_MIN_X      8
@@ -95,10 +96,10 @@
 #define PLAYER_MIN_Y      24
 #define PLAYER_MAX_Y      224
 #define INVINCIBLE_TIME   180
-#define SHOT_COOLDOWN     6
-#define BULLET_SPEED      4
+#define SHOT_COOLDOWN     4
+#define BULLET_SPEED      6
 #define BOMB_FLASH_TIME   8
-#define ENEMY_BULLET_SPEED 2
+#define ENEMY_BULLET_SPEED 4
 
 /* ---- OAM buffer (page-aligned at $0200, set by linker) ---- */
 #define OAM ((unsigned char *)0x0200)
@@ -470,9 +471,9 @@ static void draw_game_screen(void)
         PPUDATA = BG_STAR;
     }
 
-    /* Separator dot at row 1, col 31 for sprite 0 hit detection */
-    ppu_addr(0x203F);
-    PPUDATA = BG_DASH;
+    /* Sprite 0 BG marker at row 2, col 31 for hit detection at scanline 16 */
+    ppu_addr(0x205F);
+    PPUDATA = BG_SPR0;
 
     /* Scatter a few background stars */
     ppu_addr(0x20D5); PPUDATA = BG_DOT;
@@ -866,21 +867,21 @@ static void update_enemies(void)
 
         switch (enemy_pattern[i]) {
         case 0: /* straight down */
-            enemy_y[i] += 1;
+            enemy_y[i] += 2;
             break;
         case 1: /* sine wave */
-            enemy_y[i] += 1;
+            enemy_y[i] += 2;
             enemy_x[i] = (unsigned char)(
-                (signed char)enemy_x[i] + sine_table[enemy_timer[i] & 31] / 8
+                (signed char)enemy_x[i] + sine_table[enemy_timer[i] & 31] / 4
             );
             break;
         case 2: /* swoop from left */
-            enemy_y[i] += 1;
-            if (enemy_x[i] < 200) enemy_x[i] += 2;
+            enemy_y[i] += 2;
+            if (enemy_x[i] < 200) enemy_x[i] += 4;
             break;
         case 3: /* swoop from right */
-            enemy_y[i] += 1;
-            if (enemy_x[i] > 20) enemy_x[i] -= 2;
+            enemy_y[i] += 2;
+            if (enemy_x[i] > 20) enemy_x[i] -= 4;
             break;
         }
 
@@ -900,10 +901,10 @@ static void update_enemies(void)
         ++boss_timer;
         /* Move left/right */
         if (boss_dir == 0) {
-            ++boss_x;
+            boss_x += 2;
             if (boss_x >= 200) boss_dir = 1;
         } else {
-            --boss_x;
+            boss_x -= 2;
             if (boss_x <= 40) boss_dir = 0;
         }
         /* Fire periodically */
@@ -917,7 +918,7 @@ static void update_enemies(void)
                 ebullet_x[j] = boss_x;
                 ebullet_y[j] = boss_y + 24;
                 ebullet_vx[j] = 0;
-                ebullet_vy[j] = 3;
+                ebullet_vy[j] = 5;
             }
         }
     }
@@ -1027,15 +1028,15 @@ static void update_scroll(void)
 {
     if (boss_active) return;
 
-    /* Scroll up: decrease Y (wraps at 240 for NES) */
-    if (scroll_y == 0) {
-        scroll_y = 239;
+    /* Scroll up: decrease Y by 2 (wraps at 240 for NES) */
+    if (scroll_y < 2) {
+        scroll_y = scroll_y + 238;  /* 240 - 2 + scroll_y */
         scroll_y_hi ^= 0x02;  /* toggle nametable Y */
     } else {
-        --scroll_y;
+        scroll_y -= 2;
     }
 
-    ++scroll_pos;
+    scroll_pos += 2;
 }
 
 /* ===========================================================================
@@ -1048,9 +1049,9 @@ static void build_oam(void)
 
     oam_clear();
 
-    /* Sprite 0: for raster split (behind BG, at status bar bottom) */
-    /* Y=14 (scanline 15), X=248 (col 31 where we placed BG_DASH) */
-    oam_spr(248, 14, TILE_SPR0, 0x20);  /* attr $20 = behind BG */
+    /* Sprite 0: for raster split (behind BG, at row 2 col 31) */
+    /* Y=15 (scanline 16), X=248 — overlaps BG_SPR0 marker pixel at (16, 248) */
+    oam_spr(248, 15, TILE_SPR0, 0x20);  /* attr $20 = behind BG */
 
     /* Player */
     if (player_state == 0) {
@@ -1180,6 +1181,8 @@ static void update_staging(void)
         game_state = STATE_PLAY;
     }
     oam_clear();
+    /* Always place sprite 0 so raster split works when transitioning to STATE_PLAY */
+    oam_spr(248, 15, TILE_SPR0, 0x20);
 }
 
 static void update_play(void)
