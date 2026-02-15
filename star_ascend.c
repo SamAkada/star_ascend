@@ -73,12 +73,19 @@
 #define TILE_BULLET_W1   0x15
 #define TILE_BULLET_W2   0x16
 #define TILE_SPR0        0x17
+#define TILE_BOSS_TL     0x18
+#define TILE_BOSS_TC     0x19
+#define TILE_BOSS_ML     0x1A
+#define TILE_BOSS_MC     0x1B
+#define TILE_BOSS_BL     0x1C
+#define TILE_BOSS_BC     0x1D
 
 /* ---- BG tile IDs ---- */
 #define BG_BLANK   0x00
 #define BG_STAR    0x2A  /* life icon, both planes */
 #define BG_DOT     0x2E  /* small star */
 #define BG_DASH    0x28  /* dash for separator */
+#define BG_SPR0    0x2B  /* sprite 0 BG marker (single pixel at top-left) */
 #define BG_DIGIT0  0x30  /* '0' digit (white, both planes) */
 
 /* ---- Constants ---- */
@@ -87,7 +94,7 @@
 #define MAX_ENEMY_BULLETS 12
 #define MAX_EFFECTS       8
 
-#define PLAYER_SPEED      2
+#define PLAYER_SPEED      4
 #define PLAYER_START_X    120
 #define PLAYER_START_Y    200
 #define PLAYER_MIN_X      8
@@ -95,10 +102,10 @@
 #define PLAYER_MIN_Y      24
 #define PLAYER_MAX_Y      224
 #define INVINCIBLE_TIME   180
-#define SHOT_COOLDOWN     6
-#define BULLET_SPEED      4
+#define SHOT_COOLDOWN     4
+#define BULLET_SPEED      6
 #define BOMB_FLASH_TIME   8
-#define ENEMY_BULLET_SPEED 2
+#define ENEMY_BULLET_SPEED 4
 
 /* ---- OAM buffer (page-aligned at $0200, set by linker) ---- */
 #define OAM ((unsigned char *)0x0200)
@@ -118,7 +125,7 @@ static unsigned char lives;
 static unsigned char bombs;
 static unsigned char power_level;
 static unsigned char boss_active;
-static unsigned char scroll_sub;
+/* scroll_sub reserved for future sub-pixel scrolling */
 static unsigned int  scroll_pos;
 
 /* Player */
@@ -156,9 +163,7 @@ static unsigned char effect_x[MAX_EFFECTS];
 static unsigned char effect_y[MAX_EFFECTS];
 static unsigned char effect_timer[MAX_EFFECTS];
 
-/* Score (BCD) */
-static unsigned char score[4];
-static unsigned char hiscore[4];
+/* Score */
 
 /* Sound */
 static unsigned char sfx_id;
@@ -230,7 +235,7 @@ static const unsigned char text_gameover[]    = {0x07,0x01,0x0D,0x05,0x00,0x0F,0
 static const unsigned char text_score[]       = {0x13,0x03,0x0F,0x12,0x05,0x00, 0xFF};
 static const unsigned char text_copyright[]   = {0x00,0x00,0x00,0x00,0x13,0x14,0x01,0x12,0x00,
                                                   0x01,0x13,0x03,0x05,0x0E,0x04,0x00,0x00,
-                                                  0x1D,0x1B,0x1D,0x22, 0xFF}; /* 2026 */
+                                                  0x1D,0x1B,0x1D,0x21, 0xFF}; /* 2026 */
 
 /* ---- Palette data ---- */
 static const unsigned char palette_data[32] = {
@@ -257,7 +262,8 @@ extern void __fastcall__ ppu_set_scroll(void);
 
 static void ppu_off(void)
 {
-    PPUMASK = 0x00;
+    PPUCTRL = 0x00;  /* disable NMI */
+    PPUMASK = 0x00;  /* disable rendering */
 }
 
 static void ppu_on(void)
@@ -271,11 +277,6 @@ static void ppu_addr(unsigned int addr)
     (void)PPUSTATUS;         /* reset latch */
     PPUADDR = (unsigned char)(addr >> 8);
     PPUADDR = (unsigned char)(addr);
-}
-
-static void ppu_write(unsigned char val)
-{
-    PPUDATA = val;
 }
 
 static void ppu_fill(unsigned int addr, unsigned char val, unsigned int len)
@@ -310,13 +311,8 @@ static void ppu_load_palette(void)
 static void oam_clear(void)
 {
     unsigned char i;
-    /* Hide all sprites by setting Y to $FE */
-    for (i = 0; i != 0; i += 4) {  /* unsigned wraps: 0,4,8,...252,0 */
-        OAM[i] = 0xFE;
-    }
-    /* Unrolled: just fill entire 256 bytes */
     for (i = 0; i < 64; ++i) {
-        OAM[i * 4] = 0xFE;
+        OAM[i << 2] = 0xFE;  /* hide all sprites */
     }
     oam_idx = 0;
 }
@@ -326,11 +322,13 @@ static void oam_spr(unsigned char x, unsigned char y,
                      unsigned char tile, unsigned char attr)
 {
     unsigned char i = oam_idx;
+    unsigned char off;
     if (i >= 64) return;
-    OAM[i * 4 + 0] = y;
-    OAM[i * 4 + 1] = tile;
-    OAM[i * 4 + 2] = attr;
-    OAM[i * 4 + 3] = x;
+    off = i << 2;
+    OAM[off]     = y;
+    OAM[off + 1] = tile;
+    OAM[off + 2] = attr;
+    OAM[off + 3] = x;
     oam_idx = i + 1;
 }
 
@@ -395,26 +393,6 @@ static void update_sfx(void)
  * Score (BCD arithmetic)
  * =========================================================================== */
 
-static void add_score(unsigned int points)
-{
-    unsigned char lo, hi, i;
-    lo = (unsigned char)(points & 0xFF);
-    hi = (unsigned char)(points >> 8);
-
-    /* Add in BCD: score[0]=low byte, score[3]=high byte */
-    __asm__("sed");
-    __asm__("clc");
-
-    /* Use inline asm for BCD add since CC65 doesn't support decimal mode */
-    score[0] += lo;    /* CC65 won't do BCD, but we do a simple add */
-    /* For simplicity, use a non-BCD approach: treat score as a normal int */
-    __asm__("cld");
-
-    /* Simple approach: just store as 7-digit BCD manually */
-    /* We'll handle score as regular integers and convert for display */
-}
-
-/* Score as regular unsigned long for simplicity */
 static unsigned long score_val;
 static unsigned long hiscore_val;
 
@@ -425,12 +403,12 @@ static void add_score_val(unsigned int points)
     if (score_val > hiscore_val) hiscore_val = score_val;
 }
 
-/* Convert score to BCD digits for display */
-static void score_to_digits(unsigned long val, unsigned char *buf)
+/* Convert score to digit tiles for display (EXPENSIVE - call from main loop only) */
+static void score_to_tiles(unsigned long val, unsigned char *buf)
 {
     unsigned char i;
     for (i = 7; i > 0; --i) {
-        buf[i - 1] = (unsigned char)(val % 10);
+        buf[i - 1] = BG_DIGIT0 + (unsigned char)(val % 10);
         val /= 10;
     }
 }
@@ -476,7 +454,6 @@ static void draw_title_screen(void)
 static void draw_game_screen(void)
 {
     unsigned char i;
-    unsigned char digits[7];
 
     ppu_off();
 
@@ -500,9 +477,9 @@ static void draw_game_screen(void)
         PPUDATA = BG_STAR;
     }
 
-    /* Separator dot at row 1, col 31 for sprite 0 hit detection */
-    ppu_addr(0x203F);
-    PPUDATA = BG_DASH;
+    /* Sprite 0 BG marker at row 2, col 31 for hit detection at scanline 16 */
+    ppu_addr(0x205F);
+    PPUDATA = BG_SPR0;
 
     /* Scatter a few background stars */
     ppu_addr(0x20D5); PPUDATA = BG_DOT;
@@ -549,28 +526,40 @@ static void draw_gameover_screen(void)
  * Update score display (VBlank-safe: called from NMI handler)
  * =========================================================================== */
 
-static unsigned char score_digits[7];
-static unsigned char hiscore_digits[7];
+/* Pre-computed tile buffers (filled in main loop, copied to PPU in NMI) */
+static unsigned char score_tiles[7];
+static unsigned char hiscore_tiles[7];
+static unsigned char score_dirty;
 
+/* Called from main loop to pre-compute score display tiles */
+static void prepare_score_display(void)
+{
+    score_to_tiles(score_val, score_tiles);
+    score_to_tiles(hiscore_val, hiscore_tiles);
+    score_dirty = 1;
+}
+
+/* Called from NMI - just copies pre-computed tiles to PPU (fast) */
 static void update_score_display(void)
 {
     unsigned char i;
+    if (!score_dirty) return;
+    score_dirty = 0;
 
-    score_to_digits(score_val, score_digits);
-    score_to_digits(hiscore_val, hiscore_digits);
-
-    /* Score digits at row 0, col 7 */
     ppu_addr(0x2007);
-    for (i = 0; i < 7; ++i) PPUDATA = BG_DIGIT0 + score_digits[i];
+    for (i = 0; i < 7; ++i) PPUDATA = score_tiles[i];
 
-    /* Hi-score digits at row 0, col 18 */
-    ppu_addr(0x2012);
-    for (i = 0; i < 7; ++i) PPUDATA = BG_DIGIT0 + hiscore_digits[i];
+    ppu_addr(0x2013);
+    for (i = 0; i < 7; ++i) PPUDATA = hiscore_tiles[i];
 }
 
 /* ===========================================================================
  * NMI handler (called from assembly)
  * =========================================================================== */
+
+static unsigned char palette_dirty;
+static unsigned char lives_dirty;
+static unsigned char lives_display;
 
 void nmi_handler(void)
 {
@@ -584,16 +573,29 @@ void nmi_handler(void)
             for (i = 0; i < 32; ++i) PPUDATA = 0x30;
             return;
         }
+        /* Flash ending, need palette restore */
+        if (bomb_flash == 0) palette_dirty = 1;
     }
 
-    /* Restore palette if no flash */
-    if (!bomb_flash) {
+    /* Only reload palette when actually needed */
+    if (palette_dirty) {
+        palette_dirty = 0;
         ppu_load_palette();
     }
 
     /* Update score display during VBlank (only in gameplay) */
     if (game_state == STATE_PLAY) {
         update_score_display();
+
+        /* Update lives display */
+        if (lives_dirty) {
+            unsigned char j;
+            lives_dirty = 0;
+            ppu_addr(0x2021);
+            for (j = 0; j < 9; ++j) {
+                PPUDATA = (j < lives_display) ? BG_STAR : BG_BLANK;
+            }
+        }
     }
 }
 
@@ -695,6 +697,8 @@ static void use_bomb(void)
             boss_active = 0;
             spawn_effect(boss_x, boss_y);
             add_score_val(10000);
+            game_state = STATE_CLEAR;
+            stage_timer = 0;
         } else {
             boss_hp -= 3;
         }
@@ -720,6 +724,8 @@ static void update_player(void)
                 return;
             }
             --lives;
+            lives_display = lives;
+            lives_dirty = 1;
             player_x = PLAYER_START_X;
             player_y = PLAYER_START_Y;
             player_state = 0;
@@ -733,15 +739,23 @@ static void update_player(void)
     /* Invincibility countdown */
     if (player_timer) --player_timer;
 
-    /* Movement */
-    if ((pad1 & BTN_UP) && player_y > PLAYER_MIN_Y)
-        player_y -= PLAYER_SPEED;
-    if ((pad1 & BTN_DOWN) && player_y < PLAYER_MAX_Y)
-        player_y += PLAYER_SPEED;
-    if ((pad1 & BTN_LEFT) && player_x > PLAYER_MIN_X)
-        player_x -= PLAYER_SPEED;
-    if ((pad1 & BTN_RIGHT) && player_x < PLAYER_MAX_X)
-        player_x += PLAYER_SPEED;
+    /* Movement with clamping */
+    if (pad1 & BTN_UP) {
+        if (player_y > PLAYER_MIN_Y + PLAYER_SPEED) player_y -= PLAYER_SPEED;
+        else player_y = PLAYER_MIN_Y;
+    }
+    if (pad1 & BTN_DOWN) {
+        if (player_y < PLAYER_MAX_Y - PLAYER_SPEED) player_y += PLAYER_SPEED;
+        else player_y = PLAYER_MAX_Y;
+    }
+    if (pad1 & BTN_LEFT) {
+        if (player_x > PLAYER_MIN_X + PLAYER_SPEED) player_x -= PLAYER_SPEED;
+        else player_x = PLAYER_MIN_X;
+    }
+    if (pad1 & BTN_RIGHT) {
+        if (player_x < PLAYER_MAX_X - PLAYER_SPEED) player_x += PLAYER_SPEED;
+        else player_x = PLAYER_MAX_X;
+    }
 
     /* Shooting */
     if (shot_timer) {
@@ -883,21 +897,21 @@ static void update_enemies(void)
 
         switch (enemy_pattern[i]) {
         case 0: /* straight down */
-            enemy_y[i] += 1;
+            enemy_y[i] += 2;
             break;
         case 1: /* sine wave */
-            enemy_y[i] += 1;
+            enemy_y[i] += 2;
             enemy_x[i] = (unsigned char)(
-                (signed char)enemy_x[i] + sine_table[enemy_timer[i] & 31] / 8
+                (signed char)enemy_x[i] + sine_table[enemy_timer[i] & 31] / 4
             );
             break;
         case 2: /* swoop from left */
-            enemy_y[i] += 1;
-            if (enemy_x[i] < 200) enemy_x[i] += 2;
+            enemy_y[i] += 2;
+            if (enemy_x[i] < 200) enemy_x[i] += 4;
             break;
         case 3: /* swoop from right */
-            enemy_y[i] += 1;
-            if (enemy_x[i] > 20) enemy_x[i] -= 2;
+            enemy_y[i] += 2;
+            if (enemy_x[i] > 20) enemy_x[i] -= 4;
             break;
         }
 
@@ -917,10 +931,10 @@ static void update_enemies(void)
         ++boss_timer;
         /* Move left/right */
         if (boss_dir == 0) {
-            ++boss_x;
+            boss_x += 2;
             if (boss_x >= 200) boss_dir = 1;
         } else {
-            --boss_x;
+            boss_x -= 2;
             if (boss_x <= 40) boss_dir = 0;
         }
         /* Fire periodically */
@@ -934,7 +948,7 @@ static void update_enemies(void)
                 ebullet_x[j] = boss_x;
                 ebullet_y[j] = boss_y + 24;
                 ebullet_vx[j] = 0;
-                ebullet_vy[j] = 3;
+                ebullet_vy[j] = 5;
             }
         }
     }
@@ -1044,15 +1058,15 @@ static void update_scroll(void)
 {
     if (boss_active) return;
 
-    /* Scroll up: decrease Y (wraps at 240 for NES) */
-    if (scroll_y == 0) {
-        scroll_y = 239;
+    /* Scroll up: decrease Y by 2 (wraps at 240 for NES) */
+    if (scroll_y < 2) {
+        scroll_y = scroll_y + 238;  /* 240 - 2 + scroll_y */
         scroll_y_hi ^= 0x02;  /* toggle nametable Y */
     } else {
-        --scroll_y;
+        scroll_y -= 2;
     }
 
-    ++scroll_pos;
+    scroll_pos += 2;
 }
 
 /* ===========================================================================
@@ -1065,9 +1079,9 @@ static void build_oam(void)
 
     oam_clear();
 
-    /* Sprite 0: for raster split (behind BG, at status bar bottom) */
-    /* Y=14 (scanline 15), X=248 (col 31 where we placed BG_DASH) */
-    oam_spr(248, 14, TILE_SPR0, 0x20);  /* attr $20 = behind BG */
+    /* Sprite 0: for raster split (behind BG, at row 2 col 31) */
+    /* Y=15 (scanline 16), X=248 — overlaps BG_SPR0 marker pixel at (16, 248) */
+    oam_spr(248, 15, TILE_SPR0, 0x20);  /* attr $20 = behind BG */
 
     /* Player */
     if (player_state == 0) {
@@ -1118,17 +1132,20 @@ skip_player:
         oam_spr(ebullet_x[i] - 4, ebullet_y[i] - 4, TILE_ENEMY_BULLET, 0x02);
     }
 
-    /* Boss */
+    /* Boss: skull battlecruiser (3x3 tiles, H-flip symmetry) */
     if (boss_active) {
-        oam_spr(boss_x - 12, boss_y - 16, TILE_ENEMY_BIG_TL, 0x01);
-        oam_spr(boss_x - 4,  boss_y - 16, TILE_ENEMY_BIG_TR, 0x01);
-        oam_spr(boss_x + 4,  boss_y - 16, TILE_ENEMY_BIG_TL, 0x41); /* H-flip */
-        oam_spr(boss_x - 12, boss_y - 8,  TILE_ENEMY_BIG_BL, 0x01);
-        oam_spr(boss_x - 4,  boss_y - 8,  TILE_ENEMY_BIG_BR, 0x01);
-        oam_spr(boss_x + 4,  boss_y - 8,  TILE_ENEMY_BIG_BL, 0x41); /* H-flip */
-        oam_spr(boss_x - 12, boss_y,      TILE_ENEMY_BIG_TL, 0x81); /* V-flip */
-        oam_spr(boss_x - 4,  boss_y,      TILE_ENEMY_BIG_TR, 0x81);
-        oam_spr(boss_x + 4,  boss_y,      TILE_ENEMY_BIG_TL, 0xC1); /* HV-flip */
+        /* Top row: wing origins + skull face */
+        oam_spr(boss_x - 12, boss_y - 16, TILE_BOSS_TL, 0x01);
+        oam_spr(boss_x - 4,  boss_y - 16, TILE_BOSS_TC, 0x01);
+        oam_spr(boss_x + 4,  boss_y - 16, TILE_BOSS_TL, 0x41);
+        /* Mid row: wings + core */
+        oam_spr(boss_x - 12, boss_y - 8,  TILE_BOSS_ML, 0x01);
+        oam_spr(boss_x - 4,  boss_y - 8,  TILE_BOSS_MC, 0x01);
+        oam_spr(boss_x + 4,  boss_y - 8,  TILE_BOSS_ML, 0x41);
+        /* Bottom row: weapon pods + engines */
+        oam_spr(boss_x - 12, boss_y,      TILE_BOSS_BL, 0x01);
+        oam_spr(boss_x - 4,  boss_y,      TILE_BOSS_BC, 0x01);
+        oam_spr(boss_x + 4,  boss_y,      TILE_BOSS_BL, 0x41);
     }
 
     /* Effects */
@@ -1158,6 +1175,8 @@ static void start_new_game(void)
 
     score_val = 0;
     lives = 3;
+    lives_display = 3;
+    lives_dirty = 0;
     bombs = 3;
     power_level = 1;
     stage_num = 1;
@@ -1197,6 +1216,8 @@ static void update_staging(void)
         game_state = STATE_PLAY;
     }
     oam_clear();
+    /* Always place sprite 0 so raster split works when transitioning to STATE_PLAY */
+    oam_spr(248, 15, TILE_SPR0, 0x20);
 }
 
 static void update_play(void)
@@ -1216,6 +1237,7 @@ static void update_play(void)
     check_collisions();
     update_effects();
     update_sfx();
+    prepare_score_display();
     build_oam();
 }
 
@@ -1254,8 +1276,9 @@ void main(void)
     /* Init sound */
     sound_init();
 
-    /* Load palette */
+    /* Load palette (initial load with rendering off) */
     ppu_load_palette();
+    palette_dirty = 0;
 
     /* Draw title screen */
     draw_title_screen();

@@ -13,6 +13,8 @@
 .import _game_state
 .import _bomb_flash
 .import initlib, copydata
+.import __RAM_START__, __RAM_SIZE__
+.importzp sp
 
 .export _wait_nmi
 .export _ppu_oam_dma
@@ -102,7 +104,12 @@ reset:
     bit PPUSTATUS
     bpl @vb2
 
-    ; CC65 runtime init
+    ; CC65 runtime init: set software stack pointer to top of RAM
+    lda #<(__RAM_START__ + __RAM_SIZE__)
+    sta sp
+    lda #>(__RAM_START__ + __RAM_SIZE__)
+    sta sp+1
+
     jsr copydata
     jsr initlib
 
